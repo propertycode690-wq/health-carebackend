@@ -238,8 +238,41 @@ export async function loginFamilyDemo({ userAgent, ipAddress }) {
       },
     });
 
-    if (!existingDemoLink) {
-      await prisma.$transaction(async (tx) => {
+    await prisma.$transaction(async (tx) => {
+      const staleLinks = await tx.serviceUserFamilyLink.findMany({
+        where: {
+          familyAccountId: account.id,
+          serviceUserId: { not: demoServiceUser.id },
+          status: { not: 'REVOKED' },
+        },
+        select: { id: true, serviceUserId: true },
+      });
+
+      if (staleLinks.length > 0) {
+        const staleLinkIds = staleLinks.map((l) => l.id);
+        await tx.serviceUserFamilyLink.updateMany({
+          where: { id: { in: staleLinkIds } },
+          data: {
+            status: 'REVOKED',
+            revokedAt: new Date(),
+            revocationReason: 'Demo family account restricted to synthetic demo resident only.',
+          },
+        });
+        await tx.familyConsentRecord.updateMany({
+          where: { linkId: { in: staleLinkIds }, isCurrent: true },
+          data: { isCurrent: false },
+        });
+        await logFamilyAudit(tx, {
+          familyAccountId: account.id,
+          actorType: 'SYSTEM',
+          action: 'DEMO_NON_SYNTHETIC_LINKS_REVOKED',
+          entityType: 'FamilyAccount',
+          entityId: account.id,
+          metadata: { revokedLinkIds: staleLinkIds },
+        });
+      }
+
+      if (!existingDemoLink) {
         const link = await tx.serviceUserFamilyLink.create({
           data: {
             serviceUserId: demoServiceUser.id,
@@ -273,8 +306,8 @@ export async function loginFamilyDemo({ userAgent, ipAddress }) {
             updatedById: sampleStaff.id,
           })),
         });
-      });
-    }
+      }
+    });
   }
 
   const familyId = crypto.randomUUID();
@@ -855,6 +888,10 @@ export async function staffResendFamilyInvite(linkId, actor) {
   const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
 
   await prisma.$transaction(async (tx) => {
+    await tx.familyInvitation.updateMany({
+      where: { linkId: link.id, acceptedAt: null, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
     // TODO: Send invitation email via transactional email provider once configured.
     await tx.familyInvitation.create({
       data: {
@@ -877,6 +914,103 @@ export async function staffResendFamilyInvite(linkId, actor) {
   });
 
   return { inviteToken: rawInviteToken, expiresAt };
+}
+
+export async function staffCreateFamilyPasswordResetLink(linkId, actor) {
+  const link = await prisma.serviceUserFamilyLink.findUnique({
+    where: { id: linkId },
+    include: { familyAccount: true },
+  });
+  if (!link) throw new AppError('Family link not found.', 404, 'RECORD_NOT_FOUND');
+  await assertAssignedServiceUserAccess(link.serviceUserId, actor, prisma);
+
+  if (link.familyAccount.status !== 'ACTIVE') {
+    throw new AppError('Password reset links can only be generated for active family accounts.', 400, 'ACCOUNT_NOT_ACTIVE');
+  }
+
+  const rawResetToken = generateRawToken();
+  const tokenHash = hashToken(rawResetToken);
+  const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
+  const now = new Date();
+
+  await prisma.$transaction(async (tx) => {
+    await tx.familyAccountToken.updateMany({
+      where: {
+        familyAccountId: link.familyAccountId,
+        type: 'PASSWORD_RESET',
+        usedAt: null,
+      },
+      data: { usedAt: now },
+    });
+
+    await tx.familyAccountToken.create({
+      data: {
+        familyAccountId: link.familyAccountId,
+        type: 'PASSWORD_RESET',
+        tokenHash,
+        expiresAt,
+      },
+    });
+
+    await logFamilyAudit(tx, {
+      serviceUserId: link.serviceUserId,
+      familyAccountId: link.familyAccountId,
+      actorType: 'STAFF',
+      actorUserId: actor.id,
+      action: 'FAMILY_PASSWORD_RESET_LINK_CREATED',
+      entityType: 'ServiceUserFamilyLink',
+      entityId: link.id,
+    });
+  });
+
+  return { resetToken: rawResetToken, expiresAt };
+}
+
+export async function resetFamilyPassword({ token, password }) {
+  const tokenHash = hashToken(token);
+  const record = await prisma.familyAccountToken.findUnique({
+    where: { tokenHash },
+    include: { familyAccount: true },
+  });
+
+  if (!record || record.type !== 'PASSWORD_RESET' || record.usedAt || record.expiresAt < new Date()) {
+    throw new AppError('Invalid or expired password reset link.', 400, 'INVALID_OR_EXPIRED_TOKEN');
+  }
+
+  if (record.familyAccount.status !== 'ACTIVE') {
+    throw new AppError('Your family portal account is not active.', 403, 'ACCOUNT_DISABLED');
+  }
+
+  const passwordHash = await bcrypt.hash(password, 12);
+  const now = new Date();
+
+  await prisma.$transaction(async (tx) => {
+    await tx.familyAccountToken.update({
+      where: { id: record.id },
+      data: { usedAt: now },
+    });
+    await tx.familyAccount.update({
+      where: { id: record.familyAccountId },
+      data: {
+        passwordHash,
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      },
+    });
+    await tx.familyRefreshToken.updateMany({
+      where: { familyAccountId: record.familyAccountId, revokedAt: null },
+      data: { revokedAt: now },
+    });
+    await logFamilyAudit(tx, {
+      familyAccountId: record.familyAccountId,
+      actorType: 'FAMILY',
+      action: 'FAMILY_PASSWORD_RESET_COMPLETED',
+      entityType: 'FamilyAccount',
+      entityId: record.familyAccountId,
+    });
+  });
+
+  return { message: 'Your password has been updated. You can now sign in with your new password.' };
 }
 
 export async function staffRecordConsent(linkId, data, actor) {
