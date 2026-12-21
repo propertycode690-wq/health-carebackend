@@ -16,12 +16,17 @@ import trainingRoutes from './trainingRoutes.js';
 import policyRoutes from './policyRoutes.js';
 import complianceRoutes from './complianceRoutes.js';
 import auditRoutes from './auditRoutes.js';
+import maintenanceRoutes from './maintenanceRoutes.js';
 import actionPlanRoutes from './actionPlanRoutes.js';
 import reportRoutes from './reportRoutes.js';
 import forumRoutes from './forumRoutes.js';
 import careRoutes from './careRoutes.js';
 import familyRoutes from './familyRoutes.js';
 import staffFamilyRoutes from './staffFamilyRoutes.js';
+import attachmentRoutes from './attachmentRoutes.js';
+import supervisionRoutes from './supervisionRoutes.js';
+import keyWorkerReportRoutes from './keyWorkerReportRoutes.js';
+import financeRoutes from './financeRoutes.js';
 
 const router = Router();
 
@@ -42,11 +47,16 @@ router.use('/training', trainingRoutes);
 router.use('/policies', policyRoutes);
 router.use('/compliance', complianceRoutes);
 router.use('/audits', auditRoutes);
+router.use('/maintenance', maintenanceRoutes);
 router.use('/action-plans', actionPlanRoutes);
 router.use('/reports', reportRoutes);
 router.use('/forum', forumRoutes);
 router.use('/care', careRoutes);
 router.use('/family', familyRoutes);
 router.use('/staff/family', staffFamilyRoutes);
+router.use('/attachments', attachmentRoutes);
+router.use('/supervisions', supervisionRoutes);
+router.use('/key-worker-reports', keyWorkerReportRoutes);
+router.use('/finance', financeRoutes);
 
 export default router;
